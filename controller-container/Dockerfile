@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 # Install system-level build tools and I2C development libraries
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -8,15 +8,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libi2c-dev \
     && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /app   
+WORKDIR /app
 
 # Install Python dependencies
 COPY reqs.txt .
 RUN pip install --no-cache-dir -r reqs.txt
 RUN pip install --upgrade adafruit-blinka adafruit-platformdetect
 
-# Copy backend movement and API modules
-COPY movement.py main.py ./
+# Copy the API, models, and movement modules
+COPY app/ ./
 
 EXPOSE 8002
 

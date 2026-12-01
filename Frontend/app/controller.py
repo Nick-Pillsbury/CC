@@ -8,23 +8,30 @@ Controls:
     X               neutral, hold to keep the car stopped
 """
 
+import ctypes
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from config import CAR_API_URL, VIDEO_API_URL
+
 log = logging.getLogger("controller")
 
-CAR_API_URL = os.getenv("CAR_API_URL", "http://10.0.0.51:8002")
-VIDEO_API_URL = os.getenv("VIDEO_API_URL", "http://10.0.0.51:8001")
-
-MAX_STEER_DEG = 180
+MAX_STEER_DEG = 45  # the car clamps steering to +/-45 degrees
+STEER_INVERT = os.getenv("STEER_INVERT", "1") != "0"  # set to 0 if the wheels turn the wrong way
 MAX_THROTTLE_US = int(os.getenv("MAX_THROTTLE_US", "350"))  # lower this to limit top speed
 THROTTLE_STEP_US = 10  # throttle is rounded to this so tiny trigger jitter doesn't spam the API
 POLL_HZ = 30
+# The car stops the motor if it hears nothing for 0.5 s, so throttle is resent
+# this often while the car is moving, even if the trigger hasn't changed.
+KEEPALIVE_S = 0.2
 
+CAR_TIMEOUT_S = 0.5
+VIDEO_TIMEOUT_S = 5  # the stream takes ~1 s to start
 
 BUTTON_A = 0x1000
 BUTTON_B = 0x2000
@@ -52,6 +59,8 @@ class Command:
 
 
 NEUTRAL = Command("car", "/neutral")
+STREAM_START = Command("video", "/stream/start")
+STREAM_STOP = Command("video", "/stream/stop")
 
 
 def pad_from_xinput(buttons: int, left_trigger: int, right_trigger: int, thumb_lx: int) -> Pad:
@@ -71,20 +80,25 @@ def pad_from_xinput(buttons: int, left_trigger: int, right_trigger: int, thumb_l
 class Relay:
     """Turns controller states into API commands, only sending what changed."""
 
-    def __init__(self, max_throttle_us: int = MAX_THROTTLE_US):
+    def __init__(self, max_throttle_us: int = MAX_THROTTLE_US, steer_invert: bool = STEER_INVERT):
         self.max_throttle_us = max_throttle_us
+        self.steer_invert = steer_invert
         self._buttons = 0
+        self.last_logged = None  # repeats (keepalives) are logged at debug level
         self.reset()
 
     def reset(self) -> None:
         """Forget what was sent, so the next update resends the current steering and throttle."""
         self._steer = None
         self._motor = None
+        self._motor_sent_at = 0.0
 
-    def update(self, pad: Pad) -> list[Command]:
+    def update(self, pad: Pad, now: float | None = None) -> list[Command]:
+        now = time.monotonic() if now is None else now
         if not pad.connected:
             self._buttons = 0
-            if self._steer or self._motor:  # car was moving when the controller dropped
+            # None means unknown (startup or a failed send), so neutral is sent then too.
+            if self._steer != 0 or self._motor != 0:
                 self._steer = self._motor = 0
                 return [NEUTRAL]
             return []
@@ -94,9 +108,9 @@ class Relay:
         commands = []
 
         if pressed & BUTTON_A:
-            commands.append(Command("video", "/stream/start"))
+            commands.append(STREAM_START)
         if pressed & BUTTON_B:
-            commands.append(Command("video", "/stream/stop"))
+            commands.append(STREAM_STOP)
 
         if pad.buttons & BUTTON_X:
             if pressed & BUTTON_X:
@@ -104,56 +118,56 @@ class Relay:
                 self._steer = self._motor = 0
             return commands  # ignore sticks while e-stop is held
 
-        steer = round(-pad.steer * MAX_STEER_DEG)
+        direction = -1 if self.steer_invert else 1
+        steer = round(direction * pad.steer * MAX_STEER_DEG)
         if steer != self._steer:
             commands.append(Command("car", "/steer", {"deg": steer}))
             self._steer = steer
 
         motor = round(pad.throttle * self.max_throttle_us / THROTTLE_STEP_US) * THROTTLE_STEP_US
-        if motor != self._motor:
+        keepalive_due = motor != 0 and now - self._motor_sent_at >= KEEPALIVE_S
+        if motor != self._motor or keepalive_due:
             # forward with delta 0 is motor neutral without re-centering the steering
             path = "/backward" if motor < 0 else "/forward"
             commands.append(Command("car", path, {"delta": abs(motor)}))
             self._motor = motor
+            self._motor_sent_at = now
 
         return commands
 
 
 class ApiClient:
-    def __init__(self, car_url: str = CAR_API_URL, video_url: str = VIDEO_API_URL, timeout: float = 0.5):
+    def __init__(self, car_url: str = CAR_API_URL, video_url: str = VIDEO_API_URL):
         self._urls = {"car": car_url, "video": video_url}
-        self._timeout = timeout
 
     def send(self, command: Command) -> None:
         url = self._urls[command.service] + command.path
         if command.params:
             url += "?" + urlencode(command.params)
-        # The stream takes ~1 s to start, so give it longer.
-        timeout = 5 if command.service == "video" else self._timeout
+        timeout = VIDEO_TIMEOUT_S if command.service == "video" else CAR_TIMEOUT_S
         with urlopen(Request(url, method="POST"), timeout=timeout):
             pass
 
 
+class _Gamepad(ctypes.Structure):
+    _fields_ = [
+        ("buttons", ctypes.c_uint16),
+        ("left_trigger", ctypes.c_uint8),
+        ("right_trigger", ctypes.c_uint8),
+        ("thumb_lx", ctypes.c_int16),
+        ("thumb_ly", ctypes.c_int16),
+        ("thumb_rx", ctypes.c_int16),
+        ("thumb_ry", ctypes.c_int16),
+    ]
+
+
+class _XInputState(ctypes.Structure):
+    _fields_ = [("packet", ctypes.c_uint32), ("pad", _Gamepad)]
+
+
 def read_xinput(index: int = 0) -> Pad:
     """Reads controller index through the Windows XInput API."""
-    import ctypes
-    from ctypes import wintypes
-
-    class Gamepad(ctypes.Structure):
-        _fields_ = [
-            ("buttons", wintypes.WORD),
-            ("left_trigger", ctypes.c_ubyte),
-            ("right_trigger", ctypes.c_ubyte),
-            ("thumb_lx", wintypes.SHORT),
-            ("thumb_ly", wintypes.SHORT),
-            ("thumb_rx", wintypes.SHORT),
-            ("thumb_ry", wintypes.SHORT),
-        ]
-
-    class State(ctypes.Structure):
-        _fields_ = [("packet", wintypes.DWORD), ("pad", Gamepad)]
-
-    state = State()
+    state = _XInputState()
     if _xinput().XInputGetState(index, ctypes.byref(state)) != 0:  # 0 = success
         return Pad(connected=False)
     g = state.pad
@@ -166,40 +180,51 @@ _dll = None
 def _xinput():
     global _dll
     if _dll is None:
-        import ctypes
-
         for name in ("xinput1_4", "xinput9_1_0"):
             try:
                 _dll = getattr(ctypes.windll, name)
                 break
-            except OSError:
+            except (OSError, AttributeError):  # AttributeError: not on Windows
                 continue
         else:
             raise OSError("XInput not found. The controller relay only runs on Windows.")
     return _dll
 
 
+def send_video(client: ApiClient, command: Command) -> None:
+    """Sends a video command, logging instead of raising on failure."""
+    try:
+        client.send(command)
+        log.info("%s %s", command.service, command.path)
+    except OSError as exc:
+        log.warning("%s %s failed: %s", command.service, command.path, exc)
+
+
 def step(relay: Relay, client: ApiClient, pad: Pad) -> None:
     """Sends the commands for one controller reading."""
     for command in relay.update(pad):
+        if command.service == "video":
+            # Video calls can take seconds, so they run off the control loop.
+            threading.Thread(target=send_video, args=(client, command), daemon=True).start()
+            continue
         try:
             client.send(command)
-            log.info("%s %s %s", command.service, command.path, command.params or "")
+            level = logging.DEBUG if command == relay.last_logged else logging.INFO
+            log.log(level, "%s %s %s", command.service, command.path, command.params or "")
+            relay.last_logged = command
         except OSError as exc:
             log.warning("%s %s failed: %s", command.service, command.path, exc)
             relay.reset()  # retry steering/throttle on the next tick
             break
 
 
-def run(client: ApiClient | None = None, read_pad=read_xinput) -> None:
+def run(client: ApiClient | None = None, read_pad=read_xinput, start_stream: bool = True) -> None:
     client = client or ApiClient()
     relay = Relay()
     connected = None
     log.info("Controller relay running. Car: %s  Video: %s", CAR_API_URL, VIDEO_API_URL)
-    try:
-        client.send(Command("video", "/stream/start"))
-    except OSError as exc:
-        log.warning("Could not start stream on launch: %s", exc)
+    if start_stream:
+        send_video(client, STREAM_START)
     try:
         while True:
             pad = read_pad()
