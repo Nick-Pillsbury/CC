@@ -17,8 +17,8 @@ PWM_PERIOD_US = 1_000_000 / PWM_FREQUENCY_HZ  # 20000 us
 MOTOR_NEUTRAL_US = 1550.0
 MOTOR_MAX_FORWARD_US = 1200.0  # forward is a shorter pulse
 MOTOR_MAX_BACKWARD_US = 1900.0
-STEER_CENTER_US = 1500.0
-STEER_RANGE_US = 250.0  # pulse change at full lock
+STEER_CENTER_US = 1600.0
+STEER_RANGE_US = 400.0  # pulse change at full lock
 MAX_STEER_DEG = 45.0
 
 # Motor goes to neutral if no drive command arrives within this time.
