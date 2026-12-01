@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-STREAM_URL = os.getenv("STREAM_URL", "http://10.0.0.51:8889/stream")
+from config import STREAM_URL
 
 # Edge ships with Windows, so it's tried first. BROWSER_PATH overrides the search.
 BROWSER_CANDIDATES = [
@@ -37,7 +37,6 @@ def browser_command(browser: str, url: str, kiosk: bool = False, profile_dir: Pa
         f"--user-data-dir={profile_dir}",
         "--no-first-run",
         "--autoplay-policy=no-user-gesture-required",  # start video without a click
-        "--ignore-certificate-errors",  # in case the stream uses a self-signed cert
     ]
     if kiosk:
         cmd += ["--kiosk", url]  # full screen, exit with Alt+F4
