@@ -2,7 +2,7 @@
 
 This document covers the software and network setup that turns the assembled car into something you can drive from anywhere. It walks through installing Raspberry Pi OS on the Pi 5, enabling I2C, connecting the Pi to the Solis Tag cellular hotspot, and installing WireGuard. It then explains how the WireGuard VPS ties the car and the operator together.
 
-For the hardware build (parts, wiring, power), see the [Physical Build Documentation](../Physical_Build_Info/readme.md). For the project overview, see the [Project Proposal](../CC_Proposal.pdf).
+For the hardware build (parts, wiring, power), see the [Physical Build Documentation](../Physical_Info/readme.md). For the project overview, see the [Project Proposal](../../CC_Proposal.pdf).
 
 ---
 
@@ -192,7 +192,7 @@ ping -c 4 10.0.0.1    # VPS reachable over the tunnel
 
 ### 2.5 Install Docker
 
-All of the car's services (master-api, video-api, controller-api, MediaMTX) run as Docker containers managed by Docker Compose. Deployment commands are in the [main README](../README.md#docker-deployment).
+All of the car's services (master-api, video-api, controller-api, MediaMTX) run as Docker containers managed by Docker Compose. Deployment commands are in the [main README](../../readme.md#getting-started).
 
 **1. Install Docker Engine and the Compose plugin** using Docker's official install script:
 
@@ -242,7 +242,7 @@ If the webcam shows up as a different `/dev/video*` number, check with `v4l2-ctl
 
 ## 3. Solis Tag Setup
 
-The [Solis Tag](../Physical_Build_Info/readme.md#36-solis-tag-cellular-hotspot) is a USB-C powered cellular hotspot. It roams across carriers with a virtual SIM, so it needs no physical SIM card. The Pi connects to it over **Wi-Fi**, the same as any access point.
+The [Solis Tag](../Physical_Info/readme.md#36-solis-tag-cellular-hotspot) is a USB-C powered cellular hotspot. It roams across carriers with a virtual SIM, so it needs no physical SIM card. The Pi connects to it over **Wi-Fi**, the same as any access point.
 
 ### 3.1 Activate the Hotspot
 

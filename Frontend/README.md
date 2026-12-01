@@ -84,6 +84,8 @@ Each poll, the controller turns the stick and triggers into API calls on the car
 - Neutral: `POST /neutral`
 - Stream: `POST /stream/start` and `POST /stream/stop` on the video service
 
+While the car is moving, the throttle command is resent every 0.2 s even if the trigger hasn't moved. The car's watchdog stops the motor if it hears nothing for 0.5 s, so a dropped connection or a crashed relay can't leave it driving.
+
 If a car request fails, the controller resends the current steering and throttle on the next poll. Stream requests run in the background so they never stall steering or throttle.
 
 ## Tests

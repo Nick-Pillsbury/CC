@@ -53,12 +53,11 @@ The root `docker-compose.yml` uses these connections:
 | Master (`master-api`) | Published port `8000` |
 
 The root Compose file already sets HTTP mode, the two URLs, the host gateway
-mapping, and the history volume. `compose.server.yaml` holds the same settings
-as an override for a Compose file that lacks them:
+mapping, and the history volume. To check Master after a deploy:
 
 ```bash
 cd /home/nick/CC
-docker compose -f docker-compose.yml -f master-container/compose.server.yaml up -d --build --no-deps --wait master-api
+docker compose up -d --build --no-deps --wait master-api
 docker compose logs --tail=50 master-api
 curl http://127.0.0.1:8000/ping
 curl http://127.0.0.1:8000/api/v1/health/ready
@@ -144,7 +143,7 @@ video files are the Video service's responsibility.
 
 ## Configuration and limits
 
-The Docker image and `compose.server.yaml` enable HTTP mode. Running Python
+The Docker image and the root Compose file enable HTTP mode. Running Python
 directly defaults to mocks unless `MASTER_API_CLIENT_MODE=http` is set.
 Set `MASTER_API_CLIENT_MODE=mock` explicitly to use mocks in Docker.
 
@@ -156,7 +155,11 @@ Use one Uvicorn worker and one Master instance: leases live in process memory.
 The API has no user authentication; keep access limited to trusted WireGuard
 peers. Lease expiry, release, shutdown with an active lease, and failed motion
 attempt neutralization. They cannot stop hardware across a broken network or
-after the Master is killed. The Controller needs its own watchdog for that.
+after the Master is killed. The Controller has its own watchdog for that: it
+returns the motor to neutral if no drive command arrives for 0.5 seconds, so a
+Master client must send motion at least that often while the car is moving.
+Set `WATCHDOG_TIMEOUT_S` on the controller container to change the timeout, or
+`0` to turn it off.
 Heartbeat renewal alone does not detect a frozen joystick. These are bench-test
 safeguards, not a verified complete driving safety system.
 

@@ -2,7 +2,7 @@
 
 This document covers every physical component of the **Cellular-Controlled Car (CC)**: what each part is, why it was chosen, how everything is wired and powered, how to assemble the car from a stock RC truck, and how to bring the hardware up and test it safely.
 
-For the overall project vision, software containers, and milestones, see the [Project Proposal](../CC_Proposal.pdf).
+For the overall project vision, software containers, and milestones, see the [Project Proposal](../../CC_Proposal.pdf).
 
 ![Finished car with body on](photos/IMG_8594.jpeg)
 
@@ -335,7 +335,7 @@ Run four female–female jumpers from the Pi header to the PCA9685 logic header 
 ## 7. Power-On Order
 
 1. Power bank **ON**, then wait for the Pi to boot.
-2. Start the hardware-control software (or a test script) so the PCA9685 is outputting **neutral (1500 µs)** on Ch 15.
+2. Start the hardware-control software (or a test script) so the PCA9685 is outputting **neutral (1550 µs)** on Ch 15.
 3. Connect the LiPo to the ESC.
 4. ESC switch **ON**. The ESC beeps and arms when it sees a steady neutral signal.
 
@@ -349,7 +349,7 @@ Run four female–female jumpers from the Pi header to the PCA9685 logic header 
 
 | Item | Purpose | Notes |
 |:--|:--|:--|
-| Xbox Wireless Controller | Steering (left stick) and throttle (triggers) | Read by the controller-relay script and forwarded to the Master API |
+| Xbox Wireless Controller | Steering (left stick) and throttle (triggers) | Read by the controller-relay script and sent to the car's control API |
 | Meta Quest headset | Driver display | Runs in HDMI passthrough mode showing the live camera feed |
 | HDMI → USB-C UVC capture card | Bridges a computer's HDMI output into the Quest | Feed video to quest |
 | Operator computer | Runs the relay script, decodes the video stream | Connects to the car over the WireGuard tunnel |

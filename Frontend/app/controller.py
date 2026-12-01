@@ -26,6 +26,9 @@ STEER_INVERT = os.getenv("STEER_INVERT", "1") != "0"  # set to 0 if the wheels t
 MAX_THROTTLE_US = int(os.getenv("MAX_THROTTLE_US", "350"))  # lower this to limit top speed
 THROTTLE_STEP_US = 10  # throttle is rounded to this so tiny trigger jitter doesn't spam the API
 POLL_HZ = 30
+# The car stops the motor if it hears nothing for 0.5 s, so throttle is resent
+# this often while the car is moving, even if the trigger hasn't changed.
+KEEPALIVE_S = 0.2
 
 CAR_TIMEOUT_S = 0.5
 VIDEO_TIMEOUT_S = 5  # the stream takes ~1 s to start
@@ -81,14 +84,17 @@ class Relay:
         self.max_throttle_us = max_throttle_us
         self.steer_invert = steer_invert
         self._buttons = 0
+        self.last_logged = None  # repeats (keepalives) are logged at debug level
         self.reset()
 
     def reset(self) -> None:
         """Forget what was sent, so the next update resends the current steering and throttle."""
         self._steer = None
         self._motor = None
+        self._motor_sent_at = 0.0
 
-    def update(self, pad: Pad) -> list[Command]:
+    def update(self, pad: Pad, now: float | None = None) -> list[Command]:
+        now = time.monotonic() if now is None else now
         if not pad.connected:
             self._buttons = 0
             # None means unknown (startup or a failed send), so neutral is sent then too.
@@ -119,11 +125,13 @@ class Relay:
             self._steer = steer
 
         motor = round(pad.throttle * self.max_throttle_us / THROTTLE_STEP_US) * THROTTLE_STEP_US
-        if motor != self._motor:
+        keepalive_due = motor != 0 and now - self._motor_sent_at >= KEEPALIVE_S
+        if motor != self._motor or keepalive_due:
             # forward with delta 0 is motor neutral without re-centering the steering
             path = "/backward" if motor < 0 else "/forward"
             commands.append(Command("car", path, {"delta": abs(motor)}))
             self._motor = motor
+            self._motor_sent_at = now
 
         return commands
 
@@ -201,7 +209,9 @@ def step(relay: Relay, client: ApiClient, pad: Pad) -> None:
             continue
         try:
             client.send(command)
-            log.info("%s %s %s", command.service, command.path, command.params or "")
+            level = logging.DEBUG if command == relay.last_logged else logging.INFO
+            log.log(level, "%s %s %s", command.service, command.path, command.params or "")
+            relay.last_logged = command
         except OSError as exc:
             log.warning("%s %s failed: %s", command.service, command.path, exc)
             relay.reset()  # retry steering/throttle on the next tick

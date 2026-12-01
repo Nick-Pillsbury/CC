@@ -3,6 +3,7 @@ import threading
 from controller import (
     BUTTON_A,
     BUTTON_X,
+    KEEPALIVE_S,
     MAX_STEER_DEG,
     NEUTRAL,
     STREAM_START,
@@ -53,8 +54,20 @@ def test_steer_invert():
 
 def test_only_changes_are_sent():
     relay = Relay()
-    relay.update(Pad(steer=0.5, throttle=0.5))
-    assert relay.update(Pad(steer=0.5, throttle=0.5)) == []
+    relay.update(Pad(steer=0.5, throttle=0.5), now=10.0)
+    assert relay.update(Pad(steer=0.5, throttle=0.5), now=10.05) == []
+
+
+def test_throttle_is_resent_while_moving():
+    relay = Relay(max_throttle_us=300)
+    relay.update(Pad(throttle=1.0), now=10.0)
+    assert relay.update(Pad(throttle=1.0), now=10.0 + KEEPALIVE_S + 0.01) == [Command("car", "/forward", {"delta": 300})]
+
+
+def test_no_keepalive_when_stopped():
+    relay = Relay()
+    relay.update(Pad(), now=10.0)
+    assert relay.update(Pad(), now=20.0) == []
 
 
 def test_throttle_direction_and_limit():
