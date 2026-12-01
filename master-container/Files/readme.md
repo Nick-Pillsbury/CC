@@ -14,30 +14,17 @@ You do not need to call a health endpoint before driving.
 
 ## Deploy and test on the Pi
 
-After uploading `master-api-pi.tar.gz` to `/home/nick`, back up the old files
-and extract inside the existing `CC` folder:
+From the project root on the Pi, rebuild and restart only Master:
 
 ```bash
 cd /home/nick/CC
-tar -czf "master-backup-$(date +%Y%m%d-%H%M%S).tar.gz" master-container &&
-tar -xzf /home/nick/master-api-pi.tar.gz
-python3 master-container/deploy.py
+docker compose up -d --build --no-deps --wait master-api
 ```
 
-`deploy.py` finds the Compose file in the parent folder, builds only Master,
-runs the offline tests, and restarts only Master if those tests pass. It always
-includes `compose.server.yaml` so the Video host mapping is present. Finally it
-checks the live `/ping`, readiness, and telemetry endpoints without sending
-movement or stream commands. Controller and Video must already be running.
-Live checks also verify background monitoring and saved event/telemetry history.
-A failed live check returns a nonzero exit code and leaves the updated Master
-running for diagnosis; it does not automatically roll back.
+Controller and Video must already be running. The initial image build may need
+internet access to obtain Python and packages.
 
-For a Compose file elsewhere, pass `--compose /path/to/docker-compose.yml`.
-Its `master-api` build context must point to the uploaded `master-container`.
-The initial image build may need internet access to obtain Python and packages.
-
-To rerun the offline tests at any time after building the image:
+To run the offline tests after building the image:
 
 ```bash
 python3 /home/nick/CC/master-container/offline_test.py --docker
@@ -47,18 +34,17 @@ This uses the existing `master-api-image:latest` image for dependencies and
 tests the uploaded source with simulated Controller and Video services. It
 does not pull images, publish ports, access devices, or contact the running
 stack. Docker networking is disabled. Use `--image IMAGE_NAME` if your image
-has a different name. Keep `tests/`, `offline_test.py`, and `deploy.py` on the Pi
-to use these scripts.
+has a different name.
 
 On a computer where `requirements.txt` is already installed, you can also run
 `python offline_test.py` from `master-container`. Tests cover motion forwarding,
-leases, expiry, emergency stop, video commands, telemetry, startup recovery,
-and deployment command scope. A passing offline test does not prove physical
-movement, camera output, or Pi networking.
+leases, expiry, emergency stop, video commands, telemetry, and startup recovery.
+A passing offline test does not prove physical movement, camera output, or Pi
+networking.
 
 ## Server connections
 
-Your `/home/nick/CC/docker-compose.yml` uses these connections:
+The root `docker-compose.yml` uses these connections:
 
 | Service | How the Master reaches it |
 | --- | --- |
@@ -66,62 +52,17 @@ Your `/home/nick/CC/docker-compose.yml` uses these connections:
 | Video (`video-api`, host networking) | Host gateway, `http://host.docker.internal:8001` |
 | Master (`master-api`) | Published port `8000` |
 
-Copy the updated `master-container` folder to `/home/nick/CC/master-container`.
-The included override supplies HTTP mode, the two URLs, and the host gateway
-mapping. Use it with the server's existing Compose file:
+The root Compose file already sets HTTP mode, the two URLs, the host gateway
+mapping, and the history volume. `compose.server.yaml` holds the same settings
+as an override for a Compose file that lacks them:
 
 ```bash
 cd /home/nick/CC
 docker compose -f docker-compose.yml -f master-container/compose.server.yaml up -d --build --no-deps --wait master-api
-docker compose -f docker-compose.yml logs --tail=50 master-api
+docker compose logs --tail=50 master-api
 curl http://127.0.0.1:8000/ping
 curl http://127.0.0.1:8000/api/v1/health/ready
 ```
-
-This rebuilds only `master-api`. Controller, Video, and MediaMTX must already
-be running. If the same environment and `extra_hosts` settings have been added
-to the main Compose file, the second `-f` is optional.
-
-The root Compose file is intentionally ignored by Git. The Master override is
-tracked here so it can be deployed with this folder. The old standalone
-three-container Compose file has been removed in favor of your server stack.
-
-## Basic movement tests
-
-Run these on the server, one at a time, with the drive wheels raised initially:
-
-```bash
-cd /home/nick/CC/master-container
-python3 drive_test.py ping
-python3 drive_test.py left
-python3 drive_test.py right
-python3 drive_test.py forward
-```
-
-`left` and `right` apply 11.25 degrees of steering without driving the motor.
-`forward` uses 10% normalized throttle (35 microseconds of PWM adjustment).
-Each test holds for about half a second after acknowledgement, then sends
-neutral, which also centers the steering. Low throttle may be below the motor's
-starting threshold; an HTTP acknowledgement is not proof of physical movement.
-
-The script checks readiness, obtains a lease, sends motion, renews the lease,
-and releases it. It refuses to send movement in mock mode. To run from your
-computer, use Python and the server's WireGuard address:
-
-```powershell
-python .\master-container\drive_test.py forward --url http://SERVER_WIREGUARD_IP:8000
-```
-
-To request a latched stop, or reset it once the car is safe:
-
-```bash
-python3 drive_test.py stop
-python3 drive_test.py reset
-```
-
-Reverse is not included in this tester: the current Controller `/backward`
-route calls `movement.backward`, while its function is named `backwards`.
-That needs to be corrected in the Controller project by its owner.
 
 ## Endpoints and code
 
@@ -153,7 +94,7 @@ For frontend integration, motion contains `steering` and `throttle` in [-1, 1],
 an increasing `sequence`, and a `client_sent_at` timestamp. Renew the lease
 every 0.5 seconds during driving; motion itself does not renew it. The default
 lease expires after two seconds. Startup and lease acquisition handle readiness
-automatically; the tester also checks readiness to report connection problems.
+automatically.
 
 Read the implementation in this order:
 
@@ -165,7 +106,7 @@ Read the implementation in this order:
 
 ## History and live telemetry
 
-The deployment override mounts a Docker volume at `/data`. Master saves events
+The Compose file mounts a Docker volume at `/data`. Master saves events
 and telemetry in `/data/master-history.sqlite3`, retaining the newest 10,000 of
 each. The volume survives a Master restart or rebuild. Direct Python runs use
 in-memory history unless `MASTER_API_HISTORY_PATH` is set.
@@ -201,30 +142,11 @@ the returned `recording_id`. After an ambiguous timeout, Master checks recording
 status once instead of blindly repeating the command. Idempotency and persistent
 video files are the Video service's responsibility.
 
-## Read-only live checks
-
-After deployment, run on the Pi:
-
-```bash
-python3 /home/nick/CC/master-container/live_test.py
-```
-
-Or from this computer:
-
-```powershell
-python .\master-container\live_test.py --url http://10.0.0.51:8000
-```
-
-This checks health, monitoring, telemetry, history, and recording capability.
-It sends no movement or video commands. Offline tests exercise recording against
-simulated services; an `unsupported` live result does not verify real recording.
-
 ## Configuration and limits
 
 The Docker image and `compose.server.yaml` enable HTTP mode. Running Python
 directly defaults to mocks unless `MASTER_API_CLIENT_MODE=http` is set.
-Set `MASTER_API_CLIENT_MODE=mock` explicitly to use mocks in Docker. The optional
-`server.env.example` lists the connection settings, but is not loaded automatically.
+Set `MASTER_API_CLIENT_MODE=mock` explicitly to use mocks in Docker.
 
 Controller HTTP deadlines default to 0.5 seconds per phase. Video start/stop
 use an 8-second read timeout because the Video API waits for ffmpeg. These
@@ -236,7 +158,7 @@ peers. Lease expiry, release, shutdown with an active lease, and failed motion
 attempt neutralization. They cannot stop hardware across a broken network or
 after the Master is killed. The Controller needs its own watchdog for that.
 Heartbeat renewal alone does not detect a frozen joystick. These are bench-test
-tools, not a verified complete driving safety system.
+safeguards, not a verified complete driving safety system.
 
 ## Local checks
 

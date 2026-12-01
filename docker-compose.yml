@@ -36,6 +36,15 @@ services:
     restart: unless-stopped
 
   master-api:
+    build: ./master-container
+    image: master-api-image:latest
+    container_name: master-api-container
+    ports:
+      - "8000:8000"
+    depends_on:
+      - controller-api
+      - video-api
+    restart: unless-stopped
     environment:
       MASTER_API_CLIENT_MODE: http
       MASTER_API_CONTROLLER_BASE_URL: http://controller-api:8002

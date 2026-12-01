@@ -1,5 +1,5 @@
-# Master connection settings for /home/nick/CC/docker-compose.yml.
-# deploy.py always includes this override so the Video host mapping is retained.
+# Master connection settings. The root docker-compose.yml already includes these;
+# this override is only needed for a Compose file that lacks them.
 services:
   master-api:
     environment:

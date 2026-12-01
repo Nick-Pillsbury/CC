@@ -1,6 +1,6 @@
 import threading
 
-from app.controller import (
+from controller import (
     BUTTON_A,
     BUTTON_X,
     MAX_STEER_DEG,
