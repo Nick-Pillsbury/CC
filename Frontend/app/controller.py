@@ -11,6 +11,7 @@ Controls:
 import ctypes
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
@@ -20,14 +21,17 @@ from config import CAR_API_URL, VIDEO_API_URL
 
 log = logging.getLogger("controller")
 
-MAX_STEER_DEG = 45
-STEER_INVERT = os.getenv("STEER_INVERT", "1") != "0"
-MAX_THROTTLE_US = int(os.getenv("MAX_THROTTLE_US", "350"))
-THROTTLE_STEP_US = 10
+MAX_STEER_DEG = 45  # the car clamps steering to +/-45 degrees
+STEER_INVERT = os.getenv("STEER_INVERT", "1") != "0"  # set to 0 if the wheels turn the wrong way
+MAX_THROTTLE_US = int(os.getenv("MAX_THROTTLE_US", "350"))  # lower this to limit top speed
+THROTTLE_STEP_US = 10  # throttle is rounded to this so tiny trigger jitter doesn't spam the API
 POLL_HZ = 30
+# The car stops the motor if it hears nothing for 0.5 s, so throttle is resent
+# this often while the car is moving, even if the trigger hasn't changed.
+KEEPALIVE_S = 0.2
 
 CAR_TIMEOUT_S = 0.5
-VIDEO_TIMEOUT_S = 5
+VIDEO_TIMEOUT_S = 5  # the stream takes ~1 s to start
 
 BUTTON_A = 0x1000
 BUTTON_B = 0x2000
@@ -41,15 +45,15 @@ TRIGGER_THRESHOLD = 30 / 255
 class Pad:
     """Controller state, normalized."""
 
-    steer: float = 0.0
-    throttle: float = 0.0
+    steer: float = 0.0  # -1 full left .. 1 full right
+    throttle: float = 0.0  # -1 full reverse .. 1 full forward
     buttons: int = 0
     connected: bool = True
 
 
 @dataclass(frozen=True)
 class Command:
-    service: str
+    service: str  # "car" or "video"
     path: str
     params: dict = field(default_factory=dict)
 
@@ -80,16 +84,20 @@ class Relay:
         self.max_throttle_us = max_throttle_us
         self.steer_invert = steer_invert
         self._buttons = 0
-        self.last_logged = None
+        self.last_logged = None  # repeats (keepalives) are logged at debug level
         self.reset()
 
     def reset(self) -> None:
+        """Forget what was sent, so the next update resends the current steering and throttle."""
         self._steer = None
         self._motor = None
+        self._motor_sent_at = 0.0
 
     def update(self, pad: Pad, now: float | None = None) -> list[Command]:
+        now = time.monotonic() if now is None else now
         if not pad.connected:
             self._buttons = 0
+            # None means unknown (startup or a failed send), so neutral is sent then too.
             if self._steer != 0 or self._motor != 0:
                 self._steer = self._motor = 0
                 return [NEUTRAL]
@@ -104,9 +112,11 @@ class Relay:
         if pressed & BUTTON_B:
             commands.append(STREAM_STOP)
 
-        if pressed & BUTTON_X:
-            commands.append(NEUTRAL)
-            self._steer = self._motor = 0
+        if pad.buttons & BUTTON_X:
+            if pressed & BUTTON_X:
+                commands.append(NEUTRAL)
+                self._steer = self._motor = 0
+            return commands  # ignore sticks while e-stop is held
 
         direction = -1 if self.steer_invert else 1
         steer = round(direction * pad.steer * MAX_STEER_DEG)
@@ -115,10 +125,13 @@ class Relay:
             self._steer = steer
 
         motor = round(pad.throttle * self.max_throttle_us / THROTTLE_STEP_US) * THROTTLE_STEP_US
-        if motor != self._motor:
+        keepalive_due = motor != 0 and now - self._motor_sent_at >= KEEPALIVE_S
+        if motor != self._motor or keepalive_due:
+            # forward with delta 0 is motor neutral without re-centering the steering
             path = "/backward" if motor < 0 else "/forward"
             commands.append(Command("car", path, {"delta": abs(motor)}))
             self._motor = motor
+            self._motor_sent_at = now
 
         return commands
 
@@ -153,8 +166,9 @@ class _XInputState(ctypes.Structure):
 
 
 def read_xinput(index: int = 0) -> Pad:
+    """Reads controller index through the Windows XInput API."""
     state = _XInputState()
-    if _xinput().XInputGetState(index, ctypes.byref(state)) != 0:
+    if _xinput().XInputGetState(index, ctypes.byref(state)) != 0:  # 0 = success
         return Pad(connected=False)
     g = state.pad
     return pad_from_xinput(g.buttons, g.left_trigger, g.right_trigger, g.thumb_lx)
@@ -170,7 +184,7 @@ def _xinput():
             try:
                 _dll = getattr(ctypes.windll, name)
                 break
-            except (OSError, AttributeError):
+            except (OSError, AttributeError):  # AttributeError: not on Windows
                 continue
         else:
             raise OSError("XInput not found. The controller relay only runs on Windows.")
@@ -178,6 +192,7 @@ def _xinput():
 
 
 def send_video(client: ApiClient, command: Command) -> None:
+    """Sends a video command, logging instead of raising on failure."""
     try:
         client.send(command)
         log.info("%s %s", command.service, command.path)
@@ -186,7 +201,12 @@ def send_video(client: ApiClient, command: Command) -> None:
 
 
 def step(relay: Relay, client: ApiClient, pad: Pad) -> None:
+    """Sends the commands for one controller reading."""
     for command in relay.update(pad):
+        if command.service == "video":
+            # Video calls can take seconds, so they run off the control loop.
+            threading.Thread(target=send_video, args=(client, command), daemon=True).start()
+            continue
         try:
             client.send(command)
             level = logging.DEBUG if command == relay.last_logged else logging.INFO
@@ -194,7 +214,7 @@ def step(relay: Relay, client: ApiClient, pad: Pad) -> None:
             relay.last_logged = command
         except OSError as exc:
             log.warning("%s %s failed: %s", command.service, command.path, exc)
-            relay.reset()
+            relay.reset()  # retry steering/throttle on the next tick
             break
 
 
@@ -215,7 +235,7 @@ def run(client: ApiClient | None = None, read_pad=read_xinput, start_stream: boo
             time.sleep(1 / POLL_HZ)
     finally:
         try:
-            client.send(NEUTRAL)
+            client.send(NEUTRAL)  # never leave the car moving
         except OSError:
             log.warning("Could not send neutral on exit")
 
