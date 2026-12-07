@@ -1,3 +1,4 @@
+import threading
 import time
 from typing import Protocol
 from models import DriveState, MotorResponse, NeutralResponse, SteeringResponse, StatusResponse
@@ -11,10 +12,10 @@ PWM_PERIOD_US = 1_000_000 / PWM_FREQUENCY_HZ  # 20000 us
 
 # Pulse widths in microseconds
 MOTOR_NEUTRAL_US = 1550.0
-MOTOR_MAX_FORWARD_US = 1200.0
+MOTOR_MAX_FORWARD_US = 1200.0  # forward is a shorter pulse
 MOTOR_MAX_BACKWARD_US = 1900.0
 STEER_CENTER_US = 1500.0
-STEER_RANGE_US = 250.0
+STEER_RANGE_US = 250.0  # pulse change at full lock
 MAX_STEER_DEG = 45.0
 
 
@@ -62,16 +63,18 @@ class PCA9685Driver:
 class CarController:
     def __init__(self, pwm: PWMDriver):
         self._pwm = pwm
+        self._lock = threading.Lock()
         self._state = DriveState(motor_us=MOTOR_NEUTRAL_US, steering_us=STEER_CENTER_US, angle_deg=0.0)
         self.neutral()
 
     def set_angle(self, deg: float = 0.0) -> SteeringResponse:
         """Sets steering angle between -45 and +45 degrees."""
-        angle = float(deg)
+        angle = _clamp(float(deg), -MAX_STEER_DEG, MAX_STEER_DEG)
         pulse = STEER_CENTER_US + angle / MAX_STEER_DEG * STEER_RANGE_US
-        self._pwm.send(STEERING_CHANNEL, pulse)
-        self._state.angle_deg = angle
-        self._state.steering_us = pulse
+        with self._lock:
+            self._pwm.send(STEERING_CHANNEL, pulse)
+            self._state.angle_deg = angle
+            self._state.steering_us = pulse
         return SteeringResponse(angle_deg=angle, steering_us=pulse)
 
     def left(self, deg: float = 25.0) -> SteeringResponse:
@@ -81,12 +84,12 @@ class CarController:
         return self.set_angle(abs(deg))
 
     def forward(self, delta_us: float = 100.0) -> MotorResponse:
-        pulse = min(MOTOR_MAX_BACKWARD_US, MOTOR_NEUTRAL_US + abs(float(delta_us)))
+        pulse = max(MOTOR_MAX_FORWARD_US, MOTOR_NEUTRAL_US - abs(float(delta_us)))
         self._set_motor(pulse)
         return MotorResponse(status="forward", motor_us=pulse)
 
     def backward(self, delta_us: float = 100.0) -> MotorResponse:
-        pulse = max(MOTOR_MAX_FORWARD_US, MOTOR_NEUTRAL_US - abs(float(delta_us)))
+        pulse = min(MOTOR_MAX_BACKWARD_US, MOTOR_NEUTRAL_US + abs(float(delta_us)))
         self._set_motor(pulse)
         return MotorResponse(status="backwards", motor_us=pulse)
 
@@ -96,10 +99,16 @@ class CarController:
         return NeutralResponse()
 
     def status(self) -> StatusResponse:
-        online = self._pwm.is_online()
-        state = self._state.model_copy()
+        with self._lock:
+            online = self._pwm.is_online()
+            state = self._state.model_copy()
         return StatusResponse(hardware_online=online, frequency_hz=self._pwm.frequency, state=state)
 
     def _set_motor(self, pulse: float) -> None:
-        self._pwm.send(MOTOR_CHANNEL, pulse)
-        self._state.motor_us = pulse
+        with self._lock:
+            self._pwm.send(MOTOR_CHANNEL, pulse)
+            self._state.motor_us = pulse
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))

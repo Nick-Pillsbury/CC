@@ -11,6 +11,7 @@ def create_app(controller: CarController | None = None) -> FastAPI:
         if controller is None:
             app.state.controller = CarController(PCA9685Driver())
         yield
+        app.state.controller.neutral()  # stop the car on shutdown
 
     app = FastAPI(title="Controller API", lifespan=lifespan)
     if controller is not None:
