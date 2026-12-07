@@ -3,7 +3,6 @@ import logging
 
 import controller
 import viewer
-from config import VIDEO_API_URL
 
 log = logging.getLogger("main")
 
@@ -16,17 +15,19 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
-    controller.post_request(VIDEO_API_URL, "/stream/start", timeout=5.0)
+    client = controller.ApiClient()
+    # Start the stream before the browser loads the page.
+    controller.send_video(client, controller.STREAM_START)
 
     browser = None
     if not args.no_view:
         try:
             browser = viewer.open_stream(kiosk=args.kiosk)
-        except OSError as exc:
+        except OSError as exc:  # no browser found or it failed to launch; keep driving
             log.warning("Could not open the stream: %s", exc)
 
     try:
-        controller.run(start_stream=False)
+        controller.run(client, start_stream=False)
     except KeyboardInterrupt:
         pass
     finally:
